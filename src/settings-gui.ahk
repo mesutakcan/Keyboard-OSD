@@ -10,7 +10,7 @@ ShowSettingsGui() {
 		return
 	}
 	HideOSDInstant()
-	SetTimer(KeyWatcher, 0)
+	KeyCapture.Stop()
 	try Hotkey(HotkeyToggleStr, "Off")
 	try Hotkey(HotkeyHideStr, "Off")
 
@@ -297,7 +297,7 @@ ShowSettingsGui() {
 	_CloseSettingsGui(*) {
 		try Hotkey(HotkeyToggleStr, "On")
 		try Hotkey(HotkeyHideStr, "On")
-		SetTimer(KeyWatcher, 16)
+		KeyCapture.Start()
 		HideOSDInstant()
 		SettingsGui.Destroy()
 	}

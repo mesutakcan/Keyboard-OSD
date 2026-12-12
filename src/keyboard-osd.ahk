@@ -6,7 +6,7 @@ Keyboard OSD is a lightweight Windows utility that displays keyboard input and
 It is designed for presentations, tutorials, screen recordings,
  and live demonstrations where visible keystrokes make the workflow easier to follow.
 =========================
-29/09/2026
+12/12/2026
 Mesut Akcan
 =========================
 mesutakcan.blogspot.com
@@ -19,7 +19,7 @@ https://github.com/mesutakcan/Keyboard-OSD
 #Requires AutoHotkey v2
 #SingleInstance Force
 ;@Ahk2Exe-SetDescription Keyboard OSD
-;@Ahk2Exe-SetFileVersion 1.9
+;@Ahk2Exe-SetFileVersion 2.0
 ;@Ahk2Exe-SetCopyright ©2026 Mesut Akcan
 ;@Ahk2Exe-SetMainIcon app_icon.ico
 ;@Ahk2Exe-AddResource app_icon_pause.ico, 207
@@ -27,6 +27,7 @@ https://github.com/mesutakcan/Keyboard-OSD
 A_ScriptName := "Keyboard OSD"
 
 #Include "gdip.ahk"
+#Include "keyhook.ahk"
 #Include "render.ahk"
 #Include "keyfilter.ahk"
 #Include "commonDialog.ahk"
@@ -34,7 +35,7 @@ A_ScriptName := "Keyboard OSD"
 #Include "hotkeyplus.ahk"
 #Include "settings-gui.ahk"
 
-AppVer := "1.9"
+AppVer := "2.0"
 
 SetProcessIcon(iconPath) {
 	static WM_SETICON := 0x0080
@@ -103,13 +104,12 @@ global SPECIAL_OUTER_RADIUS := 8
 global RowBitmaps := Map()
 class OSDState {
 	LastKey := ""
-	DownVKs := Map()
-	DownMods := Map()
 	Lines := []
 	PendingMod := ""
 	PendingModSerial := 0
 	PendingModTimer := 0
 	PendingComposeTap := ""
+	PendingKey := ""
 	TypingBuf := ""
 	TypingSerial := 0
 	TypingTimer := 0
@@ -268,13 +268,14 @@ TogglePause(ItemName, *) {
 	Pause(-1)
 	if (A_IsPaused) {
 		A_TrayMenu.Check(ItemName)
+		KeyCapture.Stop()
 		HideOSDInstant()
 	} else {
 		A_TrayMenu.Uncheck(ItemName)
-		osd.State.DownMods := SnapshotDownKeys().mods
-		osd.State.DownVKs := SnapshotPressedNonModifierVKs()
-
 		ResetOSDState()
+		; Settings window restarts capture when it closes
+		if !WinExist("Keyboard OSD Settings ahk_pid " ProcessExist())
+			KeyCapture.Start()
 	}
 	if (!A_IsCompiled)
 		Try TraySetIcon(A_IsPaused ? PAUSEICON : MAINICON, , true)
@@ -302,144 +303,84 @@ RemapModLabel(rawLabel) {
 	return out
 }
 
-IsReservedVK(vk) {
-	return (vk >= 1 && vk <= 7)
-	|| (vk >= 0x0A && vk <= 0x0B)
-	|| (vk >= 0x0E && vk <= 0x0F)
-	|| (vk >= 0x3A && vk <= 0x40)
-	|| (vk >= 0x88 && vk <= 0x8F)
-	|| (vk >= 0x97 && vk <= 0x9F)
-	|| (vk >= 0xD8 && vk <= 0xDA)
-	|| (vk >= 0xF6 && vk <= 0xFE)
-	|| vk = 0x5E || vk = 0xE0 || vk = 0xE8
-}
-
-IsModifierVK(vk) {
-	return (vk = 0x10 || vk = 0x11 || vk = 0x12 || vk = 0x5B || vk = 0x5C
-		|| (vk >= 0xA0 && vk <= 0xA5))
-}
-
-SnapshotPressedNonModifierVKs() {
-	down := Map()
-	Loop 255 {
-		vk := A_Index
-		if IsReservedVK(vk) || IsModifierVK(vk)
-			continue
-		if (DllCall("GetAsyncKeyState", "UShort", vk, "Short") & 0x8000)
-			down[vk] := true
-	}
-	return down
-}
-
-SnapshotDownKeys() {
-	static modMap := Map(
-		0x10, "Shift", 0xA0, "Shift", 0xA1, "Shift",
-		0x11, "Ctrl", 0xA2, "Ctrl", 0xA3, "Ctrl",
-		0x12, "Alt", 0xA4, "Alt", 0xA5, "Alt",
-		0x5B, "Win", 0x5C, "Win"
-	)
-
-	tickLCtrl := DllCall("GetAsyncKeyState", "UShort", 0xA2, "Short") & 0x8000
-	tickRAlt := DllCall("GetAsyncKeyState", "UShort", 0xA5, "Short") & 0x8000
-	isAltGr := (tickLCtrl && tickRAlt)
-
-	mods := Map()
-	for vk, name in modMap {
-		if !(DllCall("GetAsyncKeyState", "UShort", vk, "Short") & 0x8000)
-			continue
-		canonVK := (vk = 0xA0 || vk = 0xA1) ? 0x10
-			: (vk = 0xA2 || vk = 0xA3) ? 0x11
-			: (vk = 0xA4 || vk = 0xA5) ? 0x12
-			: (vk = 0x5C) ? 0x5B
-			: vk
-		mods[canonVK] := name
-	}
-
-	return { mods: mods, isAltGr: isAltGr }
-}
-
-KeyWatcher() {
+OnKeyDown(vk, key, prevMods, isNonText) {
 	global osd
+	mods := KeyCapture.Mods()
 
-	snap := SnapshotDownKeys()
-	stillMods := snap.mods
-	tickIsAltGr := snap.isAltGr
-	tickShift := stillMods.Has(0x10)
-	tickCtrl := stillMods.Has(0x11)
-	tickAlt := stillMods.Has(0x12)
-	tickLWin := stillMods.Has(0x5B)
-
-	newModAdded := false
-	for canonVK in stillMods
-		if !osd.State.DownMods.Has(canonVK)
-			newModAdded := true
-	osd.State.DownMods := stillMods
-
-	combinedMod := BuildModLabel(tickCtrl, tickShift, tickAlt, tickLWin, tickIsAltGr)
-
-	stillDown := SnapshotPressedNonModifierVKs()
-	newKeys := []
-
-	for vk in stillDown {
-		if osd.State.DownVKs.Has(vk)
-			continue
-
-		key := GetKeyName(Format("vk{:02X}", vk))
-		if (key = "") {
-			stillDown.Delete(vk)
-			continue
-		}
-
-		newKeys.Push([vk, key, tickShift, tickCtrl, tickAlt, tickIsAltGr, tickLWin])
+	if IsModifierVK(vk) {
+		label := LabelFromMods(mods)
+		if (label != "" && label != LabelFromMods(prevMods) && !KeyCapture.HasNonModifier())
+			QueueModifier(label)
+		return
 	}
 
-	osd.State.DownVKs := stillDown
+	CancelPendingMod()
+	osd.State.PendingComposeTap := ""
+	osd.State.PendingKey := ""
 
-	if (newKeys.Length > 0) {
-		CancelPendingModTimer()
-		osd.State.PendingMod := ""
-		osd.State.PendingModSerial++
-		osd.State.PendingComposeTap := ""
+	canType := mods.altGr || !(mods.ctrl || mods.alt || mods.win)
+	if (isNonText || !canType || IsNonTextVK(vk)) {
+		HandleKeyPress(vk, key, mods.shift, mods.ctrl, mods.alt, mods.altGr, mods.win)
+		return
 	}
 
-	if (newModAdded && combinedMod != "" && stillDown.Count = 0) {
-		isComposeOnly := true
-		for tok in StrSplit(combinedMod, " + ") {
-			if !(tok = "Shift" || tok = "AltGr") {
-				isComposeOnly := false
-				break
-			}
-		}
-
-		if (isComposeOnly && osd.State.TypingBuf != "") {
-			CancelPendingModTimer()
-			osd.State.PendingMod := ""
-			osd.State.PendingModSerial++
-			osd.State.PendingComposeTap := combinedMod
-		} else {
-			CancelPendingModTimer()
-			osd.State.PendingModSerial++
-			serial := osd.State.PendingModSerial
-			osd.State.PendingMod := combinedMod
-			osd.State.PendingModTimer := CommitPendingMod.Bind(serial)
-			SetTimer(osd.State.PendingModTimer, -osd.ModifierDelay)
-		}
-	}
-
-	if (stillMods.Count = 0 && osd.State.PendingComposeTap != "") {
-		tapLabel := osd.State.PendingComposeTap
-		osd.State.PendingComposeTap := ""
-
-		if !IsModifierTapExcluded(tapLabel) {
-			FlushTyping()
-
-			CommitSpecialKey(tapLabel)
-			RenderOSD()
-		}
-	}
-	for info in newKeys
-		HandleKeyPress(info[1], info[2], info[3], info[4], info[5], info[6], info[7])
+	; Text keys are shown when their character arrives (dead keys give none)
+	osd.State.PendingKey := { vk: vk, key: key, mods: mods }
 }
+
+OnChar(text) {
+	global osd
+	pending := osd.State.PendingKey
+	if !IsObject(pending)
+		return
+
+	osd.State.PendingKey := ""
+	m := pending.mods
+	HandleKeyPress(pending.vk, pending.key, m.shift, m.ctrl, m.alt, m.altGr, m.win, text)
+}
+
+OnKeyUp(vk) {
+	global osd
+	pending := osd.State.PendingKey
+	if (IsObject(pending) && pending.vk = vk)
+		osd.State.PendingKey := ""
+
+	tapLabel := osd.State.PendingComposeTap
+	if (tapLabel = "" || LabelFromMods(KeyCapture.Mods()) != "")
+		return
+
+	osd.State.PendingComposeTap := ""
+	if !IsModifierTapExcluded(tapLabel) {
+		FlushTyping()
+		CommitSpecialKey(tapLabel)
+		RenderOSD()
+	}
+}
+
+; Shift or AltGr tapped while typing is shown on release, others after a delay
+QueueModifier(label) {
+	global osd
+	CancelPendingMod()
+
+	isComposeOnly := true
+	for tok in StrSplit(label, " + ") {
+		if !(tok = "Shift" || tok = "AltGr") {
+			isComposeOnly := false
+			break
+		}
+	}
+
+	if (isComposeOnly && osd.State.TypingBuf != "") {
+		osd.State.PendingComposeTap := label
+		return
+	}
+
+	osd.State.PendingMod := label
+	osd.State.PendingModTimer := CommitPendingMod.Bind(osd.State.PendingModSerial)
+	SetTimer(osd.State.PendingModTimer, -osd.ModifierDelay)
+}
+
+LabelFromMods(mods) => BuildModLabel(mods.ctrl, mods.shift, mods.alt, mods.win, mods.altGr)
 
 BuildModLabel(hasCtrl, hasShift, hasAlt, hasWin, isAltGr) {
 	label := isAltGr ? "AltGr" : ""
@@ -462,8 +403,16 @@ CancelPendingModTimer() {
 	}
 }
 
+CancelPendingMod() {
+	global osd
+	CancelPendingModTimer()
+	osd.State.PendingMod := ""
+	osd.State.PendingModSerial++
+}
+
 CommitPendingMod(serial := 0) {
 	global osd
+	Critical
 	if (osd.State.PendingMod = "")
 		return
 	if (serial != 0 && serial != osd.State.PendingModSerial)
@@ -553,7 +502,7 @@ AddSpecialLine(label) {
 	PushLine(label, true)
 }
 
-HandleKeyPress(foundVK, foundKey, hasShift, hasCtrl, hasAlt, isAltGr, hasWin) {
+HandleKeyPress(foundVK, foundKey, hasShift, hasCtrl, hasAlt, isAltGr, hasWin, typedChar := "") {
 	global osd
 	PruneTrailingPlaceholder()
 
@@ -595,12 +544,9 @@ HandleKeyPress(foundVK, foundKey, hasShift, hasCtrl, hasAlt, isAltGr, hasWin) {
 		return
 	}
 
-	typedChar := ""
-	isTyping := false
-	if (!hasMods || (modList.Length = 1 && hasShift) || isAltGr)
-		isTyping := IsTypingVK(foundVK, &typedChar)
+	isTyping := (typedChar != "")
 
-	if isSpace && !hasMods && osd.State.TypingBuf != "" {
+	if isSpace && (!hasMods || (modList.Length = 1 && hasShift)) && osd.State.TypingBuf != "" {
 		isTyping := true
 		typedChar := " "
 	}
@@ -652,7 +598,7 @@ HandleKeyPress(foundVK, foundKey, hasShift, hasCtrl, hasAlt, isAltGr, hasWin) {
 		modOnlyLabel .= (modOnlyLabel = "" ? "" : " + ") item
 
 	displayKey := HotkeyPlus.BeautifyKeyName(foundKey)
-	if (!hasShift && RegExMatch(displayKey, "^[A-Z]$"))
+	if (!hasShift && RegExMatch(displayKey, "^\p{Lu}$"))
 		displayKey := StrLower(displayKey)
 	modList.Push(displayKey)
 	label := ""
@@ -680,4 +626,4 @@ SetupTrayMenu() {
 try Hotkey(HotkeyToggleStr, (*) => TogglePause(PauseMenuItemName))
 try Hotkey(HotkeyHideStr, (*) => HideOSDInstant())
 
-SetTimer(KeyWatcher, 16)
+KeyCapture.Init(OnKeyDown, OnKeyUp, OnChar)

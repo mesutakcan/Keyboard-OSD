@@ -389,7 +389,7 @@ MakeTextRowBitmap(text, h, w, isActive, padX, padY) {
 	rect := Buffer(16, 0)
 	NumPut("Float", padX, rect, 0)
 	NumPut("Float", padY, rect, 4)
-	NumPut("Float", w - padX, rect, 8)
+	NumPut("Float", Max(0, w - 2 * padX), rect, 8)
 	NumPut("Float", h - 2 * padY, rect, 12)
 	DllCall("gdiplus\GdipDrawString", "Ptr", pGraphics, "WStr", text, "Int", -1,
 		"Ptr", pFont, "Ptr", rect, "Ptr", pFormat, "Ptr", pTextBrush)

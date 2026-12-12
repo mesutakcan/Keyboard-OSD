@@ -1,22 +1,22 @@
 #Requires AutoHotkey v2
 
+; Layout of the active window, own layout as fallback (console windows)
+ActiveKeyboardLayout() {
+	threadId := DllCall("GetWindowThreadProcessId", "Ptr", WinExist("A"), "Ptr", 0, "UInt")
+	return DllCall("GetKeyboardLayout", "UInt", threadId, "Ptr")
+		|| DllCall("GetKeyboardLayout", "UInt", 0, "Ptr")
+}
+
 VKtoChar(vk) {
 	static kbState := Buffer(256, 0)
 	static outBuf := Buffer(8, 0)
-	static modVKs := [0x10, 0x11, 0x12,
-		0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5,
-		0x14, 0x90, 0x91]
 
 	DllCall("kernel32\RtlZeroMemory", "Ptr", kbState.Ptr, "UPtr", kbState.Size)
-	DllCall("kernel32\RtlZeroMemory", "Ptr", outBuf.Ptr, "UPtr", outBuf.Size)
+	for toggleVK in [0x14, 0x90, 0x91]
+		if (DllCall("GetKeyState", "UShort", toggleVK, "Short") & 0x0001)
+			NumPut("UChar", 0x01, kbState, toggleVK)
 
-	for m in modVKs {
-		if (DllCall("GetAsyncKeyState", "UShort", m, "Short") & 0x8000)
-			NumPut("UChar", 0x80, kbState, m)
-		if (m = 0x14 || m = 0x90 || m = 0x91) && (DllCall("GetKeyState", "UShort", m, "Short") & 0x0001)
-			NumPut("UChar", NumGet(kbState, m, "UChar") | 0x01, kbState, m)
-	}
-	hkl := DllCall("GetKeyboardLayout", "UInt", 0, "Ptr")
+	hkl := ActiveKeyboardLayout()
 	scanCode := DllCall("MapVirtualKeyEx", "UInt", vk, "UInt", 0, "Ptr", hkl, "UInt")
 	ret := DllCall("ToUnicodeEx",
 		"UInt", vk, "UInt", scanCode,
@@ -25,8 +25,9 @@ VKtoChar(vk) {
 	return (ret > 0) ? StrGet(outBuf, ret, "UTF-16") : ""
 }
 
-IsTypingVK(vk, &outChar) {
-	static excludeVK := Map(
+; Keys that never produce text
+IsNonTextVK(vk) {
+	static list := Map(
 		0x08, 1, 0x09, 1, 0x0D, 1, 0x1B, 1, 0x20, 1,
 		0x21, 1, 0x22, 1, 0x23, 1, 0x24, 1,
 		0x25, 1, 0x26, 1, 0x27, 1, 0x28, 1,
@@ -40,18 +41,17 @@ IsTypingVK(vk, &outChar) {
 		0x90, 1, 0x91, 1, 0x14, 1,
 		0xA0, 1, 0xA1, 1, 0xA2, 1, 0xA3, 1, 0xA4, 1, 0xA5, 1
 	)
+	return list.Has(vk)
+}
 
-	if excludeVK.Has(vk) {
-		outChar := ""
+IsTypingVK(vk, &outChar) {
+	outChar := ""
+	if IsNonTextVK(vk)
 		return false
-	}
 
 	ch := VKtoChar(vk)
-
-	if (ch = "" || Ord(SubStr(ch, 1, 1)) < 0x20) {
-		outChar := ""
+	if (ch = "" || Ord(SubStr(ch, 1, 1)) < 0x20)
 		return false
-	}
 
 	outChar := ch
 	return true
